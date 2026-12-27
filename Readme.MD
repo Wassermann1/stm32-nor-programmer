@@ -50,7 +50,7 @@ Download the latest stable build for your OS from the [Releases](https://github.
 
 ## 🛠️ Build & Development
 
-**Requirements:** Go `1.23+`
+**Requirements:** Go `1.27.5+`
 
 For proper resource bundling and metadata embedding, use the official Fyne CLI:
 

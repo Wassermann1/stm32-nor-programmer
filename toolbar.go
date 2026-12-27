@@ -29,12 +29,14 @@ func AddToolbar(a fyne.App) *fyne.Container {
 	if err != nil {
 		slog.Error("ERROR getting ports:", "err", err)
 	}
-	portSelector := widget.NewSelect(p, func(value string) {
+	// Set our placeholder before Fyne tries to translate its default.
+	portSelector := &widget.Select{Options: p, PlaceHolder: "Select Port"}
+	portSelector.ExtendBaseWidget(portSelector)
+	portSelector.OnChanged = func(value string) {
 		SelectedPortID.Set(value)
 		ConnectProgrammerButton.Enable()
 		OpenDeviceMenu.Disabled = false
-	})
-	portSelector.PlaceHolder = "Select Port"
+	}
 	Ports.AddListener(binding.NewDataListener(func() {
 		newPorts, err := Ports.Get()
 		if err != nil {
