@@ -1,107 +1,101 @@
 name: Release Builds
-
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  linux:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: windows
-            cc: x86_64-w64-mingw32-gcc
-            artifact: stm23-nor-programmer-${{ github.ref_name }}-windows.exe
-          - os: linux
-            cc: gcc
-            artifact: stm23-nor-programmer-${{ github.ref_name }}-linux.tar.xz
-
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:bookworm
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Go
-        uses: actions/setup-go@v6
+      - name: Install native build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates xz-utils \
+            build-essential pkg-config libgl1-mesa-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxinerama-dev libxi-dev libxxf86vm-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libegl-dev libxkbcommon-x11-dev libxext-dev libxfixes-dev
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
-          go-version-file: 'go.mod'
-          cache: true
+          go-version-file: go.mod
+      - name: Build native Debian and standalone packages
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          version=""
+          if [[ $GITHUB_REF_TYPE == tag ]]; then version=$GITHUB_REF_NAME; fi
+          bash scripts/package-linux.sh "$version"
+          dpkg-deb --info dist/*.deb
+          tar -tJf dist/*.tar.xz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stm23-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
 
-      - name: Install Fyne CLI
-        run: go install fyne.io/tools/cmd/fyne@latest
-      
-      - name: Install Linux build dependencies
-        if: matrix.os == 'linux'
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install MinGW and Fyne
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libgl1-mesa-dev \
-            libx11-dev \
-            libxext-dev \
-            libxfixes-dev \
-            libxxf86vm-dev \
-            libxi-dev \
-            libxrandr-dev \
-            libxcursor-dev \
-            libxinerama-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config
-
-      - name: Install MinGW (for Windows)
-        if: matrix.os == 'windows'
-        run: sudo apt-get install -y gcc-mingw-w64-x86-64
-
-      - name: Build ${{ matrix.os }}
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          go install fyne.io/tools/cmd/fyne@v1.7.5
+      - name: Build Windows amd64
         env:
-          CGO_ENABLED: 1
-          GOOS: ${{ matrix.os }}
+          GOOS: windows
           GOARCH: amd64
-          CC: ${{ matrix.cc }}
-          VERSION: ${{ github.ref_name }}
+          CGO_ENABLED: '1'
+          CC: x86_64-w64-mingw32-gcc
         run: |
-          export PATH=$PATH:$(go env GOPATH)/bin
-          
-          fyne package -os ${{ matrix.os }} \
-            -name "stm23-nor-programmer" \
-            -app-version ${VERSION#v} \
-            -release
-          
-          if [ "${{ matrix.os }}" = "windows" ]; then
-            mv "stm23-nor-programmer.exe" "${{ matrix.artifact }}"
-          else
-            tar -xJf stm23-nor-programmer.tar.xz
-            sed -i 's/Icon := "\([^"]*\)"/Icon := "\1.png"/' app/Makefile
-            tar -cJf "${{ matrix.artifact }}" app/
-            rm -rf stm23-nor-programmer.tar.xz app/
-          fi
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v7
+          version=$(awk -F '"' '/^Version =/{print $2}' FyneApp.toml)
+          if [[ $GITHUB_REF_TYPE == tag ]]; then version=${GITHUB_REF_NAME#v}; fi
+          fyne package -os windows -name stm23-nor-programmer -app-version "${version%%[-+]*}" -release
+          mkdir -p dist
+          mv stm23-nor-programmer.exe "dist/stm23-nor-programmer-$version-windows-amd64.exe"
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          name: stm23-windows-amd64
+          path: dist/*.exe
+          if-no-files-found: error
 
   release:
-    needs: build
-    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Download Artifacts
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          pattern: stm23-nor-programmer-*
+          pattern: stm23-*
           merge-multiple: true
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+          path: dist
+      - uses: softprops/action-gh-release@v3
         with:
           name: STM23 NOR Programmer ${{ github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            stm23-nor-programmer-*.exe
-            stm23-nor-programmer-*
-          draft: false
-          prerelease: false
+            dist/*.exe
+            dist/*.tar.xz
+            dist/*.deb

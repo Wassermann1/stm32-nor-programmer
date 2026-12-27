@@ -19,7 +19,7 @@ The application includes built-in profiles for the following chips. Auto-detecti
 | `S29GL128P` | Spansion | 16 MB | `0x227E`, `0x2221`, `0x2201` |
 | `MX29LV400BT` | Macronix | 512 KB | `0x22B9` |
 | `ES29LV800DB` | Excel Semiconductor | 1 MB | `0x005B` |
-| `TV005700002` | Toshiba | 16 MB | `0x0003` |
+| `TV00570002CDGB` | Toshiba | 16 MB | `0x0003` |
 
 *Support for additional chips can be added by extending the internal `NOR_Flash` configuration maps.*
 
@@ -48,6 +48,19 @@ Download the latest stable build for your OS from the [Releases](https://github.
    - 🗑️ **Erase Chip:** Performs a full chip erase operation. 
 5. **File Management:** Use the `File` menu to open existing `.bin` dumps or save the current memory buffer to disk.
 
+## Source layout
+
+Run `go run .` from the module root. The entry point in `main.go` starts the Fyne window.
+
+- `ui/` owns the window, connection state, file dialogs and progress displays.
+- `entity/` defines NOR profiles and calculates FMC timings.
+- `flash_ops/` provides the `flashops.Device` methods for identification, configuration, reading, programming, erasing and verification.
+- `serial/` handles port discovery, platform drivers, CDC framing, CRC and write recovery.
+- `logger/` sends structured logs to stdout and the log window.
+- `static/` contains embedded chip images and the application icon.
+
+Local `tests/` and `backups/` directories are excluded from Git. The application builds without them.
+
 ## 🛠️ Build & Development
 
 **Requirements:** Go `1.27.5+`
@@ -62,7 +75,9 @@ go install fyne.io/tools/cmd/fyne@latest
 fyne package -os $(go env GOOS) -release -out stm23-nor-programmer
 ```
 
-Cross-compilation for Windows and Linux is fully automated via GitHub Actions (see `.github/workflows/release.yml`). Simply push a version tag (`v0.1.0`) to trigger a release build.
+Linux packages can be built with bash scripts/package-linux.sh on Debian 12. Install the native development packages listed in .github/workflows/release.yaml first. The default version comes from FyneApp.toml. The dist directory contains a Debian package and a tar.xz archive. Extract the archive and run ./stm23-nor-programmer without installation. It uses system graphics libraries and requires access to the serial device.
+
+GitHub Actions builds Windows amd64 and Linux amd64/arm64. Manual runs produce artifacts. Pushing a vMAJOR.MINOR.PATCH tag also publishes a release.
 
 ## ⚠️ Important Notes
 

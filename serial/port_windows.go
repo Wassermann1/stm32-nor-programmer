@@ -1,9 +1,10 @@
-package main
+package serial
 
 import (
-	"golang.org/x/sys/windows"
 	"io"
 	"sync"
+
+	"golang.org/x/sys/windows"
 )
 
 // CDC is request/response. Use synchronous handles so the byte count always
@@ -13,7 +14,7 @@ type programmerPort struct {
 	h  windows.Handle
 }
 
-func openProgrammerPort(name string) (io.ReadWriteCloser, error) {
+func Open(name string) (io.ReadWriteCloser, error) {
 	path, err := windows.UTF16PtrFromString(`\\.\` + name)
 	if err != nil {
 		return nil, err
@@ -41,6 +42,7 @@ func openProgrammerPort(name string) (io.ReadWriteCloser, error) {
 	}
 	return &programmerPort{h: h}, nil
 }
+
 func (p *programmerPort) Read(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -48,6 +50,7 @@ func (p *programmerPort) Read(b []byte) (int, error) {
 	err := windows.ReadFile(p.h, b, &n, nil)
 	return int(n), err
 }
+
 func (p *programmerPort) Write(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -55,6 +58,7 @@ func (p *programmerPort) Write(b []byte) (int, error) {
 	err := windows.WriteFile(p.h, b, &n, nil)
 	return int(n), err
 }
+
 func (p *programmerPort) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -1,4 +1,4 @@
-package main
+package serial
 
 import (
 	"bufio"
@@ -13,9 +13,14 @@ import (
 	"time"
 )
 
-const readBlockSize = 8192
+const (
+	writeTimeout = 100 * time.Second
+	readTimeout  = 3 * time.Second
+)
 
-func writeAll(w io.Writer, b []byte) error {
+const ReadBlockSize = 8192
+
+func WriteAll(w io.Writer, b []byte) error {
 	for len(b) > 0 {
 		n, err := w.Write(b)
 		if err != nil {
@@ -29,7 +34,7 @@ func writeAll(w io.Writer, b []byte) error {
 	return nil
 }
 
-func blockCRC(offset int, data []byte) uint32 {
+func BlockCRC(offset int, data []byte) uint32 {
 	var address [4]byte
 	binary.LittleEndian.PutUint32(address[:], uint32(offset))
 	return crc32.Update(crc32.ChecksumIEEE(address[:]), crc32.IEEETable, data)
@@ -51,7 +56,7 @@ func drainIdle(port io.Reader) error {
 			return nil
 		}
 		discarded += n
-		if discarded > readBlockSize+4 {
+		if discarded > ReadBlockSize+4 {
 			return fmt.Errorf("CDC stream did not stop")
 		}
 	}
@@ -59,14 +64,14 @@ func drainIdle(port io.Reader) error {
 
 // A timeout is not a legacy response. Only the old firmware's explicit
 // rejection permits switching to READ_FULL / WRITE_BIN.
-func checkedCDC(port io.ReadWriter) (bool, error) {
+func CheckedCDC(port io.ReadWriter) (bool, error) {
 	if err := drainIdle(port); err != nil {
 		return false, err
 	}
-	if err := writeAll(port, []byte("CDC_INFO\r\n")); err != nil {
+	if err := WriteAll(port, []byte("CDC_INFO\r\n")); err != nil {
 		return false, err
 	}
-	r := bufio.NewReader(idleReader{port, 2 * time.Second})
+	r := bufio.NewReader(IdleReader{port, 2 * time.Second})
 	for i := 0; i < 4; i++ {
 		b, err := r.ReadSlice('\n')
 		if err != nil {
@@ -89,15 +94,15 @@ func checkedCDC(port io.ReadWriter) (bool, error) {
 
 // Only one request is outstanding. On a bad response, wait for the end of
 // the previous transfer before requesting the same address again.
-func readChecked(port io.ReadWriter, offset int, data []byte) error {
+func ReadChecked(port io.ReadWriter, offset int, data []byte) error {
 	cmd := []byte(fmt.Sprintf("READ_BLOCK %x %x\r\n", offset, len(data)))
 	var checksum [4]byte
 	var cause error
 	for attempt := 1; attempt <= 3; attempt++ {
-		if err := writeAll(port, cmd); err != nil {
+		if err := WriteAll(port, cmd); err != nil {
 			return fmt.Errorf("read request at 0x%x: %w", offset, err)
 		}
-		r := idleReader{port, 2500 * time.Millisecond}
+		r := IdleReader{port, 2500 * time.Millisecond}
 		n, err := io.ReadFull(r, data)
 		if err == nil {
 			var m int
@@ -105,7 +110,7 @@ func readChecked(port io.ReadWriter, offset int, data []byte) error {
 			n += m
 		}
 		if err == nil {
-			got, want := binary.LittleEndian.Uint32(checksum[:]), blockCRC(offset, data)
+			got, want := binary.LittleEndian.Uint32(checksum[:]), BlockCRC(offset, data)
 			if got == want {
 				return nil
 			}
@@ -121,7 +126,7 @@ func readChecked(port io.ReadWriter, offset int, data []byte) error {
 	return fmt.Errorf("read 0x%08x after 3 attempts: %w", offset, cause)
 }
 
-func sendBlock(port io.ReadWriter, offset int, data []byte, checked, diagnostic bool) error {
+func SendBlock(port io.ReadWriter, offset int, data []byte, checked, diagnostic bool) error {
 	cmd := fmt.Sprintf("WRITE_BIN %x %x\r\n", offset, len(data))
 	expected := "WRITE_OK"
 	if diagnostic && !checked {
@@ -133,27 +138,27 @@ func sendBlock(port io.ReadWriter, offset int, data []byte, checked, diagnostic 
 			verb = "CHECK_CRC"
 			expected = "CHECK_OK"
 		}
-		cmd = fmt.Sprintf("%s %x %x %08x\r\n", verb, offset, len(data), blockCRC(offset, data))
+		cmd = fmt.Sprintf("%s %x %x %08x\r\n", verb, offset, len(data), BlockCRC(offset, data))
 	}
-	if err := writeAll(port, []byte(cmd)); err != nil {
+	if err := WriteAll(port, []byte(cmd)); err != nil {
 		return fmt.Errorf("header: %w", err)
 	}
-	deadline := idleReader{port, readTimeout}
+	deadline := IdleReader{port, readTimeout}
 	r := bufio.NewReader(&deadline)
-	if err := expectLine(r, "READY"); err != nil {
+	if err := ExpectLine(r, "READY"); err != nil {
 		return err
 	}
 	if r.Buffered() != 0 {
 		return fmt.Errorf("unexpected data after READY")
 	}
-	if err := writeAll(port, data); err != nil {
+	if err := WriteAll(port, data); err != nil {
 		return fmt.Errorf("payload: %w", err)
 	}
 	deadline.timeout = writeTimeout
 	if checked {
 		deadline.timeout = 8 * time.Second // 256 words, up to 10 ms each plus USB margin
 	}
-	return expectLine(r, expected)
+	return ExpectLine(r, expected)
 }
 
 // A failed host write can still have reached the device. Wait out the
@@ -164,13 +169,13 @@ func syncAfterWrite(port io.ReadWriter) error {
 		return err
 	}
 	// badLine in CDC_Receive_FS discards even a nearly complete header.
-	if err := writeAll(port, []byte{1, '\n'}); err != nil {
+	if err := WriteAll(port, []byte{1, '\n'}); err != nil {
 		return err
 	}
-	if err := expectLine(bufio.NewReader(idleReader{port, readTimeout}), "Unknown command"); err != nil {
+	if err := ExpectLine(bufio.NewReader(IdleReader{port, readTimeout}), "Unknown command"); err != nil {
 		return err
 	}
-	ok, err := checkedCDC(port)
+	ok, err := CheckedCDC(port)
 	if err != nil {
 		return err
 	}
@@ -180,10 +185,10 @@ func syncAfterWrite(port io.ReadWriter) error {
 	return nil
 }
 
-func programBlock(port io.ReadWriter, offset int, data []byte, checked bool) error {
+func ProgramBlock(port io.ReadWriter, offset int, data []byte, checked bool) error {
 	const maxAttempts = 3
 	for attempt := 1; ; attempt++ {
-		err := sendBlock(port, offset, data, checked, false)
+		err := SendBlock(port, offset, data, checked, false)
 		if !checked || (err == nil && attempt == 1) {
 			return err
 		}
@@ -198,7 +203,7 @@ func programBlock(port io.ReadWriter, offset int, data []byte, checked bool) err
 			}
 		}
 		actual := make([]byte, len(data))
-		if readErr := readChecked(port, offset, actual); readErr != nil {
+		if readErr := ReadChecked(port, offset, actual); readErr != nil {
 			return fmt.Errorf("write recovery readback: %w", readErr)
 		}
 		if bytes.Equal(actual, data) {

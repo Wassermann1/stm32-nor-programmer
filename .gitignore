@@ -1,2 +1,8 @@
 /build_log.txt
+/logs/
 /dump.bin
+/backups/
+/tests/
+*_test.go
+/app.exe
+/dist/

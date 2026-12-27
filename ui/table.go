@@ -1,4 +1,4 @@
-package main
+package ui
 
 import (
 	"fmt"
@@ -9,11 +9,10 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-// CreateFirmwareTable - set up dump preview table
-func CreateFirmwareTable() fyne.CanvasObject {
+func (view *window) createFirmwareTable() fyne.CanvasObject {
 	t := widget.NewTable(
 		func() (int, int) {
-			data, _ := TableData.Get()
+			data, _ := view.tableData.Get()
 			return (len(data) + 15) / 16, 16
 		},
 		func() fyne.CanvasObject {
@@ -22,7 +21,7 @@ func CreateFirmwareTable() fyne.CanvasObject {
 			return l
 		},
 		func(tci widget.TableCellID, co fyne.CanvasObject) {
-			data, _ := TableData.Get()
+			data, _ := view.tableData.Get()
 			label := co.(*widget.Label)
 			index := tci.Row*16 + tci.Col
 			if index < len(data) {
@@ -63,7 +62,7 @@ func CreateFirmwareTable() fyne.CanvasObject {
 		t.SetColumnWidth(i, 40)
 	}
 
-	TableData.AddListener(binding.NewDataListener(func() {
+	view.tableData.AddListener(binding.NewDataListener(func() {
 		t.Refresh()
 		t.Resize(t.Size())
 	}))

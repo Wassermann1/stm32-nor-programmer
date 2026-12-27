@@ -1,14 +1,15 @@
 //go:build !windows
 
-package main
+package serial
 
 import (
-	"go.bug.st/serial"
 	"io"
 	"time"
+
+	"go.bug.st/serial"
 )
 
-func openProgrammerPort(name string) (io.ReadWriteCloser, error) {
+func Open(name string) (io.ReadWriteCloser, error) {
 	p, err := serial.Open(name, &serial.Mode{BaudRate: 115200})
 	if err != nil {
 		return nil, err
