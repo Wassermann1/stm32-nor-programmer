@@ -37,6 +37,9 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           test "$(dpkg --print-architecture)" = "$ARCH"
+          # The checkout is mounted from the host and owned by the runner user.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse --verify HEAD
           version=""
           if [[ $GITHUB_REF_TYPE == tag ]]; then version=$GITHUB_REF_NAME; fi
           bash scripts/package-linux.sh "$version"
