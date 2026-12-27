@@ -3,9 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"log/slog"
-	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -39,6 +37,10 @@ func WriteFirmware(w fyne.Window) {
 		return
 	}
 
+	if len(data)%2 != 0 {
+		dialog.ShowError(fmt.Errorf("16-bit NOR requires an even number of bytes"), w)
+		return
+	}
 	if len(data) > flash.Capacity {
 		dialog.ShowError(fmt.Errorf("firmware size (%d) exceeds NOR capacity (%d)", len(data), flash.Capacity), w)
 		return
@@ -49,7 +51,7 @@ func WriteFirmware(w fyne.Window) {
 	progBar.Max = 1
 	progBar.Value = 0
 
-	statusLabel := widget.NewLabel("📦 Write in progress...")
+	statusLabel := widget.NewLabel(writeProgress(0, len(data), 0, 0).status)
 	statusLabel.TextStyle.Monospace = true
 
 	progressContent := container.NewVBox(
@@ -58,40 +60,16 @@ func WriteFirmware(w fyne.Window) {
 	)
 
 	progressDialog := dialog.NewCustomWithoutButtons("Writing Firmware", progressContent, w)
-	progressDialog.Resize(fyne.NewSize(400, 150))
+	progressDialog.Resize(fyne.NewSize(460, 150))
 	progressDialog.Show()
 
-	progChan := make(chan float64, 10)
-	resultChan := make(chan error, 1)
-
 	go func() {
-		err := doWriteFirmware(data, flash, progChan)
-		resultChan <- err
-		close(progChan)
-	}()
-
-	go func() {
-		for {
-			select {
-			case val, ok := <-progChan:
-				if !ok {
-					return
-				}
-				fyne.Do(func() {
-					progBar.SetValue(val)
-				})
-			case <-time.After(5 * time.Minute):
-				fyne.Do(func() {
-					progressDialog.Dismiss()
-					dialog.ShowError(fmt.Errorf("operation timeout"), w)
-				})
-				return
-			}
-		}
-	}()
-
-	go func() {
-		err := <-resultChan
+		err := doWriteFirmware(data, flash, func(update progressUpdate) {
+			fyne.Do(func() {
+				statusLabel.SetText(update.status)
+				progBar.SetValue(update.progress)
+			})
+		})
 
 		fyne.Do(func() {
 			progressDialog.Dismiss()
@@ -108,7 +86,21 @@ func WriteFirmware(w fyne.Window) {
 	}()
 }
 
-func doWriteFirmware(data []byte, flash *NOR_Flash, progChan chan<- float64) error {
+func writeProgress(written, total, delta int, elapsed time.Duration) progressUpdate {
+	var speed, fraction float64
+	if elapsed > 0 {
+		speed = float64(delta) / elapsed.Seconds() / 1024
+	}
+	if total > 0 {
+		fraction = float64(written) / float64(total)
+	}
+	return progressUpdate{
+		progress: fraction,
+		status:   fmt.Sprintf("📤 %.1f KB/s • %d / %d bytes", speed, written, total),
+	}
+}
+
+func doWriteFirmware(data []byte, flash *NOR_Flash, report func(progressUpdate)) error {
 	if Port == nil {
 		return fmt.Errorf("port not open")
 	}
@@ -117,107 +109,39 @@ func doWriteFirmware(data []byte, flash *NOR_Flash, progChan chan<- float64) err
 	info := fmt.Sprintf("Starting firmware write: %d bytes in %d chunk(s)", len(data), totalChunks)
 	slog.Info(info)
 
-	reader := bufio.NewReader(Port)
+	if len(data) == 0 || len(data)%2 != 0 || flash == nil || len(data) > flash.Capacity {
+		return fmt.Errorf("invalid firmware size")
+	}
+	checked, err := checkedCDC(Port)
+	if err != nil {
+		return err
+	}
 
+	lastReport, lastWritten := time.Now(), 0
 	for addr := 0; addr < len(data); addr += chunkSize {
 		end := addr + chunkSize
 		if end > len(data) {
 			end = len(data)
 		}
-		chunk := data[addr:end]
-		chunkLen := len(chunk)
-		chunkNum := addr/chunkSize + 1
-
-		// WRITE_BIN
-		cmd := fmt.Sprintf("WRITE_BIN %x %x\r\n", addr, chunkLen)
-		if _, err := Port.Write([]byte(cmd)); err != nil {
-			return fmt.Errorf("write command failed at 0x%x: %w", addr, err)
+		if err := programBlock(Port, addr, data[addr:end], checked); err != nil {
+			return fmt.Errorf("write at 0x%x: %w", addr, err)
 		}
 
-		// "READY"
-		if err := waitForString(reader, "READY", readTimeout); err != nil {
-			return fmt.Errorf("no READY at 0x%x: %w", addr, err)
-		}
-
-		// Send Data
-		Port.ResetOutputBuffer()
-		Port.ResetInputBuffer()
-		if _, err := Port.Write(chunk); err != nil {
-			return fmt.Errorf("write chunk at 0x%x failed: %w", addr, err)
-		}
-
-		// "WRITE_OK" or ERR
-		response, err := waitForAnyString(reader, []string{"WRITE_OK", "Error"}, writeTimeout)
-		if err != nil {
-			return fmt.Errorf("timeout/error at 0x%x: %w", addr, err)
-		}
-		if strings.Contains(response, "Error") {
-			return fmt.Errorf("device reported error at 0x%x", addr)
-		}
-
-		progress := float64(chunkNum) / float64(totalChunks)
-		select {
-		case progChan <- progress:
-		default:
+		// Count only acknowledged bytes, including a short final block.
+		now := time.Now()
+		if report != nil && (now.Sub(lastReport) >= 500*time.Millisecond || end == len(data)) {
+			report(writeProgress(end, len(data), end-lastWritten, now.Sub(lastReport)))
+			lastReport, lastWritten = now, end
 		}
 	}
 
 	slog.Info("Resetting flash to read mode... ")
-	if _, err := Port.Write([]byte("RESET_FLASH\r\n")); err != nil {
-		return fmt.Errorf("reset command failed: %w", err)
+	if err := writeAll(Port, []byte("RESET_FLASH\r\n")); err != nil {
+		return err
 	}
-	if err := waitForString(reader, "OK", readTimeout); err != nil {
-		return fmt.Errorf("no OK after reset: %w", err)
+	if err := expectLine(bufio.NewReader(idleReader{Port, readTimeout}), "OK"); err != nil {
+		return err
 	}
 	slog.Info("Write done")
-	progChan <- 1.0
-
 	return nil
-}
-
-func waitForString(reader *bufio.Reader, target string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			if strings.Contains(err.Error(), "no data") ||
-				strings.Contains(err.Error(), "timeout") ||
-				err == io.EOF {
-				time.Sleep(50 * time.Millisecond)
-				continue
-			}
-			return err
-		}
-		line = strings.TrimSpace(line)
-		if strings.Contains(line, target) {
-			return nil
-		}
-	}
-	return fmt.Errorf("timeout waiting for '%s'", target)
-}
-
-func waitForAnyString(reader *bufio.Reader, targets []string, timeout time.Duration) (string, error) {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			if strings.Contains(err.Error(), "no data") ||
-				strings.Contains(err.Error(), "timeout") ||
-				err == io.EOF {
-				time.Sleep(50 * time.Millisecond)
-				continue
-			}
-			return "", err
-		}
-		line = strings.TrimSpace(line)
-		for _, t := range targets {
-			if strings.Contains(line, t) {
-				return line, nil
-			}
-		}
-		if line != "" {
-			fmt.Print(line + " ")
-		}
-	}
-	return "", fmt.Errorf("timeout waiting for %v", targets)
 }

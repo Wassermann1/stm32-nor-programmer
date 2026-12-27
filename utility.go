@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"strconv"
@@ -12,7 +13,6 @@ import (
 	"fyne.io/fyne/v2/data/binding"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
-	"go.bug.st/serial"
 	"go.bug.st/serial/enumerator"
 )
 
@@ -153,8 +153,7 @@ func OpenPort(w fyne.Window) {
 		slog.Error("ERROR getting selected port:", "err", err)
 		dialog.ShowError(err, w)
 	}
-	mode := &serial.Mode{BaudRate: 115200}
-	Port, err = serial.Open(PortsMap[name].Name, mode)
+	Port, err = openProgrammerPort(PortsMap[name].Name)
 	if err != nil {
 		slog.Error("ERROR opening port:", "err", err)
 		if strings.Contains(err.Error(), "Permission") {
@@ -169,12 +168,14 @@ func OpenPort(w fyne.Window) {
 		}
 		return
 	}
-	Port.SetReadTimeout(100 * time.Millisecond)
 	slog.Info("Connected", "port", PortsMap[name].Name)
 	resp, err := ReadResponse(Port)
 	if err != nil {
 		slog.Error("ERROR reading response:", "err", err)
+		Port.Close()
+		Port = nil
 		dialog.ShowError(err, w)
+		return
 	}
 	slog.Info(resp)
 	fyne.Do(func() {
@@ -209,10 +210,14 @@ func DeviceInfo(w fyne.Window) {
 	d.Show()
 }
 
-func ReadResponse(port serial.Port) (string, error) {
+func ReadResponse(port io.Reader) (string, error) {
 	buf := make([]byte, 256)
 	var out strings.Builder
+	deadline := time.Now().Add(3 * time.Second)
 	for {
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("CDC input is still active, reconnect after the transfer stops")
+		}
 		n, err := port.Read(buf)
 		if err != nil {
 			return "", err
@@ -220,10 +225,23 @@ func ReadResponse(port serial.Port) (string, error) {
 		if n == 0 {
 			break
 		}
-		out.Write(buf[:n])
+		if out.Len() < 512 {
+			out.Write(buf[:n])
+		}
 	}
-
-	return out.String(), nil
+	greeting := out.String()
+	if strings.Contains(greeting, "READY\r\n") {
+		// A previous session may have left the STM32 waiting for a payload.
+		time.Sleep(1600 * time.Millisecond)
+		if err := drainIdle(port); err != nil {
+			return "", err
+		}
+	}
+	if !strings.HasPrefix(greeting, "Programmer connected") {
+		return "Connected", nil
+	}
+	line, _, _ := strings.Cut(greeting, "\n")
+	return strings.TrimSpace(line), nil
 }
 
 func CloseDevice(w fyne.Window) {

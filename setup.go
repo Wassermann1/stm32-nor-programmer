@@ -20,7 +20,7 @@ func ReadID(w fyne.Window) {
 	}
 
 	var err error
-	if _, err = Port.Write([]byte("READ_ID\r\n")); err != nil {
+	if err = writeAll(Port, []byte("READ_ID\r\n")); err != nil {
 		slog.Error("ERROR writing to port", "err", err)
 		dialog.ShowError(err, w)
 		return
@@ -69,6 +69,12 @@ func ReadID(w fyne.Window) {
 		return
 	}
 
+	info, err := setTimings(flash, reader)
+	if err != nil {
+		slog.Error("ERROR setting timings", "err", err)
+		dialog.ShowError(err, w)
+		return
+	}
 	if err = CurrentFlash.Set(flash); err != nil {
 		slog.Error("ERROR setting current flash", "err", err)
 		dialog.ShowError(err, w)
@@ -85,12 +91,6 @@ func ReadID(w fyne.Window) {
 		WriteDumpButton.Enable()
 	}
 
-	info, err := setTimings(flash, reader)
-	if err != nil {
-		slog.Error("ERROR setting timings", "err", err)
-		dialog.ShowError(err, w)
-		return
-	}
 	slog.Info("FSMC timings applied successfully")
 	slog.Info(info)
 	info1 := fmt.Sprintf("✔ Detected %s", flash.Name)
@@ -101,7 +101,10 @@ func ReadID(w fyne.Window) {
 }
 
 func setTimings(flash *NOR_Flash, reader *bufio.Reader) (string, error) {
-	regs, summary := CalcFSMCTimings(&flash.Specs)
+	regs, summary, err := CalcFSMCTimings(&flash.Specs)
+	if err != nil {
+		return "", err
+	}
 	info := fmt.Sprintf("[timing] %s → %s\n", flash.Name, summary)
 
 	cmd := fmt.Sprintf("CONFIG %d %d %d %d\r\n",
@@ -110,15 +113,11 @@ func setTimings(flash *NOR_Flash, reader *bufio.Reader) (string, error) {
 		regs.DataSetupTime,
 		regs.BusTurnAroundDuration,
 	)
-	if _, err := Port.Write([]byte(cmd)); err != nil {
+	if err := writeAll(Port, []byte(cmd)); err != nil {
 		return "", fmt.Errorf("send config: %w", err)
 	}
-	resp, err := reader.ReadString('\n')
-	if err != nil {
-		return "", fmt.Errorf("read config ack: %w", err)
-	}
-	if strings.Contains(strings.TrimSpace(resp), "failed") {
-		return "", fmt.Errorf("device rejected timing config: %s", resp)
+	if err := expectLine(reader, "FSMC timing updated"); err != nil {
+		return "", fmt.Errorf("CONFIG not confirmed: %w", err)
 	}
 	return info, nil
 }

@@ -6,26 +6,17 @@ import (
 	"fyne.io/fyne/v2/data/binding"
 )
 
-const HCLK_MHZ = 168
-const MARGIN_NS = 12 // ~2 HCLK cycles at 168MHz, covers PCB trace + latch prop delay
+const (
+	fmcMHz   = 200
+	marginNS = 12
+)
 
-// NOR_TimingSpec holds datasheet AC parameters in nanoseconds.
-// All values are minimums unless noted.
+// Nanoseconds for the slowest listed speed grade. See TIMINGS.md.
+// tAS is zero for these devices. All six allow zero write data hold.
 type NOR_TimingSpec struct {
-	// Write path
-	TAS  uint16 // address setup before NWE↓ (some datasheets: tAS or tAVS)
-	TAH  uint16 // address hold after NWE↑ (tAH)
-	TWP  uint16 // NWE pulse width low (tWP)
-	TWPH uint16 // NWE high between consecutive writes (tWPH)
-	TDS  uint16 // data setup before NWE↑ (tDS)
-	TDH  uint16 // data hold after NWE↑ (tDH)
-	// Read path
-	TRC  uint16 // read cycle time, addr→addr (tRC)
-	TACC uint16 // address access time, addr valid → data valid (tACC or tAA)
-	TOE  uint16 // OE access time, NOE↓ → data valid (tOE or tCO)
-	TOEH uint16 // OE high → data hi-Z, bus release (tOEH or tHZ)
-	// Recovery
-	TCEPH uint16 // NE high time between accesses (tCEPH or tCE2)
+	TRC, TACC, TOE, TDF           uint16
+	TWC, TAS, TAH, TWP, TWPH, TDS uint16
+	TCEPH                         uint16 // CE high for polling, where specified
 }
 
 // FSMC_TimingRegs holds the actual register values to write.
@@ -74,8 +65,8 @@ var FlashSpecs = map[string]NOR_Flash{
 		DeviceID: SpansionDevID, DeviceID2: "2221", DeviceID3: "2201",
 		Capacity: 16 * MB,
 		Specs: NOR_TimingSpec{
-			TAS: 0, TAH: 0, TWP: 55, TWPH: 20, TDS: 45, TDH: 0,
-			TRC: 90, TACC: 90, TOE: 25, TOEH: 0, TCEPH: 20,
+			TRC: 110, TACC: 110, TOE: 25, TDF: 20, TWC: 110,
+			TAH: 45, TWP: 35, TWPH: 30, TDS: 30, TCEPH: 20,
 		},
 	},
 	"S29GL064N": {
@@ -83,8 +74,8 @@ var FlashSpecs = map[string]NOR_Flash{
 		DeviceID: SpansionDevID, DeviceID2: "2210", DeviceID3: "2200",
 		Capacity: 8 * MB,
 		Specs: NOR_TimingSpec{
-			TAS: 0, TAH: 0, TWP: 55, TWPH: 20, TDS: 45, TDH: 0,
-			TRC: 90, TACC: 90, TOE: 25, TOEH: 0, TCEPH: 20,
+			TRC: 110, TACC: 110, TOE: 30, TDF: 20, TWC: 110,
+			TAH: 45, TWP: 35, TWPH: 30, TDS: 35, TCEPH: 20,
 		},
 	},
 	"S29AL016M": {
@@ -92,8 +83,8 @@ var FlashSpecs = map[string]NOR_Flash{
 		DeviceID: "2249",
 		Capacity: 2 * MB,
 		Specs: NOR_TimingSpec{
-			TAS: 0, TAH: 0, TWP: 55, TWPH: 20, TDS: 45, TDH: 0,
-			TRC: 90, TACC: 90, TOE: 30, TOEH: 0, TCEPH: 20,
+			TRC: 100, TACC: 100, TOE: 25, TDF: 20, TWC: 100,
+			TAH: 45, TWP: 35, TWPH: 30, TDS: 35, TCEPH: 0,
 		},
 	},
 	"MX29LV400BT": {
@@ -101,8 +92,8 @@ var FlashSpecs = map[string]NOR_Flash{
 		DeviceID: "22B9",
 		Capacity: 512 * KB,
 		Specs: NOR_TimingSpec{
-			TAS: 0, TAH: 0, TWP: 45, TWPH: 20, TDS: 40, TDH: 0,
-			TRC: 70, TACC: 70, TOE: 25, TOEH: 0, TCEPH: 15,
+			TRC: 90, TACC: 90, TOE: 35, TDF: 30, TWC: 90,
+			TAH: 45, TWP: 35, TWPH: 30, TDS: 45, TCEPH: 0,
 		},
 	},
 	"ES29LV800DB": {
@@ -110,8 +101,8 @@ var FlashSpecs = map[string]NOR_Flash{
 		DeviceID: "005B",
 		Capacity: 1 * MB,
 		Specs: NOR_TimingSpec{
-			TAS: 0, TAH: 0, TWP: 45, TWPH: 20, TDS: 40, TDH: 0,
-			TRC: 90, TACC: 90, TOE: 30, TOEH: 0, TCEPH: 20,
+			TRC: 120, TACC: 120, TOE: 50, TDF: 16, TWC: 120,
+			TAH: 50, TWP: 50, TWPH: 30, TDS: 50, TCEPH: 0,
 		},
 	},
 	"TV005700002": {
@@ -119,121 +110,44 @@ var FlashSpecs = map[string]NOR_Flash{
 		DeviceID: "0003",
 		Capacity: 16 * MB,
 		Specs: NOR_TimingSpec{
-			TAS: 0, TAH: 0, TWP: 30, TWPH: 15, TDS: 30, TDH: 0,
-			TRC: 70, TACC: 70, TOE: 20, TOEH: 0, TCEPH: 15,
+			TRC: 70, TACC: 70, TOE: 25, TDF: 25, TWC: 70,
+			TAH: 30, TWP: 30, TWPH: 20, TDS: 30, TCEPH: 20,
 		},
 	},
 }
 
-func nsToCycles(ns uint16) uint32 {
-	return (uint32(ns)*HCLK_MHZ + 999) / 1000
+// Round the entire timing requirement up once. FMC kernel clock = D1HCLK.
+func nsToCycles(ns uint32) uint32 {
+	return (ns*fmcMHz + 999) / 1000
 }
 
-func clamp(v, min, max uint32) uint32 {
-	if v < min {
-		return min
+// RM0468, tables 187-189: NOR, MUXEN=0, EXTMOD=0 selects mode 2.
+// One BTR serves reads and writes. Do not count turnarounds as access time.
+func CalcFSMCTimings(s *NOR_TimingSpec) (FSMC_TimingRegs, string, error) {
+	guarded := func(ns uint16) uint32 { return nsToCycles(uint32(ns) + marginNS) }
+	// No programmed turnaround between consecutive writes to the same bank.
+	// Reserve the WE-high interval in ADDSET. Also allow DQ release before a write.
+	setup := max(nsToCycles(20), guarded(max(s.TAS, s.TWPH, s.TDF)))
+	// tAH starts at WE falling, not rising. ADDHLD is unused in mode 2.
+	data := max(nsToCycles(100), guarded(max(s.TOE, s.TWP, s.TDS, s.TAH)))
+	total := guarded(max(s.TRC, s.TACC, s.TWC))
+	if setup+data < total {
+		data = total - setup
 	}
-	if v > max {
-		return max
+	turn := max(nsToCycles(30), guarded(s.TCEPH))
+	if setup > 15 || data > 255 || turn > 15 {
+		return FSMC_TimingRegs{}, "", fmt.Errorf("FMC timing out of range: ADDSET=%d DATAST=%d BUSTURN=%d", setup, data, turn)
 	}
-	return v
-}
-
-// CalcFSMCTimings converts datasheet ns values → FSMC register values.
-// Returns the registers and a human-readable breakdown for logging.
-func CalcFSMCTimings(s *NOR_TimingSpec) (FSMC_TimingRegs, string) {
-	margin := uint32(MARGIN_NS) * HCLK_MHZ / 1000 // margin in cycles
-
-	// --- ADDHLD ---
-	// Must satisfy: tAH, tWPH, tDH (all are "after NWE↑" constraints)
-	addhldNS := s.TAH
-	if s.TWPH > addhldNS {
-		addhldNS = s.TWPH
-	}
-	if s.TDH > addhldNS {
-		addhldNS = s.TDH
-	}
-	addhld := clamp(nsToCycles(addhldNS)+margin, 1, 15)
-
-	// --- DATAST lower bound ---
-	// Must satisfy: tWP (NWE low pulse) and tOE (NOE low pulse)
-	// Both signals are low during DATAST window
-	datastMinNS := s.TWP
-	if s.TOE > datastMinNS {
-		datastMinNS = s.TOE
-	}
-	datast := nsToCycles(datastMinNS) + margin
-
-	// --- ADDSET ---
-	// In multiplexed mode: address must be stable for latch capture.
-	// tAS is typically 0 on most NOR chips (addr and NE can assert together),
-	// but the latch (74HC373) adds ~7ns propagation, so always add that.
-	const LATCH_PROP_NS = uint16(8) // 74HC373/573 typical tPD
-	addsetNS := s.TAS
-	if LATCH_PROP_NS > addsetNS {
-		addsetNS = LATCH_PROP_NS
-	}
-	addset := nsToCycles(addsetNS) + margin
-
-	// --- Verify tRC / tACC: total read window = (ADDSET+1 + DATAST+1) cycles ---
-	// Must cover both tRC and tACC
-	totalNeededNS := s.TRC
-	if s.TACC > totalNeededNS {
-		totalNeededNS = s.TACC
-	}
-	totalNeeded := nsToCycles(totalNeededNS) + margin
-	// Grow DATAST if total is insufficient (preserves address phase)
-	for (addset + 1 + datast + 1) < totalNeeded {
-		datast++
-	}
-
-	// --- tDS check (data setup within DATAST window) ---
-	// Data must be valid tDS ns before NWE rises.
-	// The DATAST window is (datast+1)*tCK ns total.
-	// As long as tDS < (datast+1)*tCK this is satisfied — data is on bus from start.
-	datastActualNS := uint16((datast + 1) * 1000 / HCLK_MHZ)
-	dsWarning := ""
-	if s.TDS > 0 && s.TDS >= datastActualNS {
-		dsWarning = fmt.Sprintf(" !! tDS=%dns not satisfied by DATAST window=%dns", s.TDS, datastActualNS)
-	}
-
-	// --- BUSTURN ---
-	// Must cover tOEH (bus release after NOE↑) and tCEPH (NE recovery)
-	busturnNS := s.TOEH
-	if s.TCEPH > busturnNS {
-		busturnNS = s.TCEPH
-	}
-	busturn := nsToCycles(busturnNS) + margin
-	if busturn < 1 {
-		busturn = 1
-	} // minimum 1 for stability
-
-	// Clamp all to register widths
-	addset = clamp(addset, 0, 15)
-	addhld = clamp(addhld, 1, 15)
-	datast = clamp(datast-1, 0, 254) // register = actual_cycles - 1
-	busturn = clamp(busturn, 0, 15)
-
 	regs := FSMC_TimingRegs{
-		AddressSetupTime:      uint8(addset),
-		AddressHoldTime:       uint8(addhld),
-		DataSetupTime:         uint8(datast),
-		BusTurnAroundDuration: uint8(busturn),
+		AddressSetupTime:      uint8(setup),
+		AddressHoldTime:       6, // Retain the tested valid HAL value.
+		DataSetupTime:         uint8(data),
+		BusTurnAroundDuration: uint8(turn),
 	}
-
-	tckNS := float32(1000) / HCLK_MHZ
-	summary := fmt.Sprintf(
-		"ADDSET=%d (%.1fns) ADDHLD=%d (%.1fns) DATAST=%d (%.1fns) BUSTURN=%d (%.1fns) | "+
-			"tRC_actual=%.1fns tWP_actual=%.1fns%s",
-		regs.AddressSetupTime, float32(regs.AddressSetupTime+1)*tckNS,
-		regs.AddressHoldTime, float32(regs.AddressHoldTime)*tckNS,
-		regs.DataSetupTime, float32(regs.DataSetupTime+1)*tckNS,
-		regs.BusTurnAroundDuration, float32(regs.BusTurnAroundDuration)*tckNS,
-		float32(regs.AddressSetupTime+1+regs.DataSetupTime+1)*tckNS,
-		float32(regs.DataSetupTime+1)*tckNS,
-		dsWarning,
-	)
-	return regs, summary
+	const tick = 1000.0 / fmcMHz
+	summary := fmt.Sprintf("ADDSET=%d ADDHLD=%d DATAST=%d BUSTURN=%d | FMC=%dMHz read=%.1fns data=%.1fns",
+		setup, regs.AddressHoldTime, data, turn, fmcMHz, float64(setup+data)*tick, float64(data)*tick)
+	return regs, summary, nil
 }
 
 // LookupFlash finds a flash by the 4 IDs returned from the READ_ID command.

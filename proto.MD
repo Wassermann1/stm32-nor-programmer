@@ -1,4 +1,4 @@
-# STM23 NOR Programmer — Serial Protocol Specification
+# STM32 NOR Programmer — Serial Protocol Specification
 
 This document describes the text-based command protocol used for communication between the GUI application and the STM32-based programmer firmware over USB CDC (Virtual COM Port).
 
@@ -15,7 +15,22 @@ This document describes the text-based command protocol used for communication b
 | **Byte Order** | Little-endian for multi-byte values (LSB first) |
 | **Binary Transfers** | Raw bytes, **no** additional framing or escaping |
 
-> ⚠️ **Critical**: After sending/receiving binary data (`WRITE_BIN`, `read_full`), the firmware re-initializes the CDC RX buffer. The host must wait for the final text response before sending the next command.
+Use a single outstanding command. Send CRLF (LF terminates the line). Never purge either queue after READY. USB runs at Full Speed with a 64-byte bulk endpoint. Host reads and writes can split or combine packets.
+
+## Checked transfers (CDC1)
+
+Send `CDC_INFO` at an idle transaction boundary. The response is `CDC1 CRC32 8192 512` with decimal read and write limits. Only an explicit `Unknown command` enables the legacy path. Use the actual chip capacity as the address limit.
+
+All three checked commands use even byte offsets and even positive lengths in hex. The CRC is IEEE CRC-32 of the four-byte little-endian offset followed by the raw payload. The host checks both reply length and CRC.
+
+| Command | Response and next step |
+|---|---|
+| `READ_BLOCK <offset> <len>` | Up to 8192 data bytes followed by a four-byte little-endian CRC. No text markers. On mismatch discard stale input until idle, then retry the same address up to twice. |
+| `WRITE_CRC <offset> <len> <crc>` | Send the CRC as eight hex digits. Wait for READY, send 2–512 bytes. Firmware checks the whole payload before touching NOR. Expect WRITE_OK or Error. Only retry after CRC-protected readback. |
+| `CHECK_CRC <offset> <len> <crc>` | Same receiver and checksum as WRITE_CRC. Returns CHECK_OK or Error without calling the NOR driver. |
+| `READ_TEST <total> <chunk>` | Benchmark only. Both fields are decimal bytes, chunk is even and at most 8192. Same framing as READ_FULL. |
+
+The device accepts an RX block for 1500 ms after READY. For ambiguous CDC1 writes the host waits 4.5 s, drains stale input, invalidates a partial command with 01 0A (hex), requires Unknown command and renegotiates CDC1. It reads the same block with CRC. Matching data completes the block. Otherwise it allows up to two retries if only 1-to-0 changes are needed and verifies the result. NOR errors, legacy writes and erase requests are never retried. CRC protects the serial exchange. A separate readback is needed to verify memory.
 
 ---
 
@@ -63,7 +78,7 @@ READ_FULL <bytes>\r\n
 
 **Protocol Flow:**
 ```
-[Host] → read_full 131072\r\n
+[Host] → READ_FULL 131072\r\n
 [Device] → START_DUMP\r\n
 [Device] → <131072 raw bytes>
 [Device] → END_DUMP\r\n
@@ -85,7 +100,7 @@ WRITE_BIN <addr> <len>\r\n
 | Parameter | Type | Description | Constraints |
 |-----------|------|-------------|-------------|
 | `<addr>` | hex uint32 | Start address in Flash memory | Must be even (16-bit aligned) |
-| `<len>` | hex uint32 | Number of bytes to write | `64 < len ≤ 512`, must be even and a multiple of the standard usb paket of 64B|
+| `<len>` | hex uint32 | Number of bytes to write | Even, 2–512 bytes |
 
 **Protocol Flow (Handshake):**
 ```
@@ -100,11 +115,10 @@ WRITE_BIN <addr> <len>\r\n
 |----------|---------|
 | `READY\r\n` | Ready to receive binary payload |
 | `WRITE_OK\r\n` | Block successfully programmed |
-| `Error recieving data\r\n` | Command parse error |
-| `Error wrong data size\r\n` | `len` out of bounds or odd |
-| `Error timeout\r\n` | Binary payload not received in time |
-| `Error on writing\r\n` | Flash programming failed |
-| `Error on writing TIMEOUT\r\n` | Flash busy timeout during program |
+| `Error range` | Invalid command or range |
+| `Error RX incomplete or overrun` | Incomplete or oversized payload |
+| `Error CRC` | Checked payload failed before programming |
+| `Error ERASE_REQUIRED`, `Error VERIFY`, `Error TIMEOUT` | Programming diagnostic with offset and values |
 
 **Critical Host Requirements:**
 1. Wait for `READY\r\n` **before** sending binary data.
@@ -134,36 +148,9 @@ CHIP_ERASE\r\n
 
 ---
 
-### 5. `CONFIG <tAS> <tAH> <tDS> <tBT>`
-Update FSMC bus timing parameters. Parameters calculated from selected NOR timings and passed as CPU cycles to STM
+### 5. CONFIG
 
-**Request:**
-```
-CONFIG <tAS> <tAH> <tDS> <tBT>\r\n
-```
-| Parameter | Description | Typical Range |
-|-----------|-------------|---------------|
-| `<tAS>` | Address Setup Time | 0-15 cycles  |
-| `<tAH>` | Address Hold Time  | 0-15 cecles  |
-| `<tDS>` | Data Setup Time    | 0-15 cycles  |
-| `<tBT>` | Bus Turnaround     | 0–254 cycles |
-
-**Response (Success):**
-```
-FSMC timing updated\r\n
-```
-
-**Response (Error):**
-```
-FSMC timing update failed\r\n
-```
-
-**Response (Usage Hint):**
-```
-Usage: config <tAS_uibt8> <tAH_uint8> <tDS_uint8> <tBT_uint8>\r\n
-```
-
----
+Send `CONFIG <ADDSET> <ADDHLD> <DATAST> <BUSTURN>` with decimal register values in ranges 0–15, 1–15, 1–255 and 0–15 respectively. Require `FSMC timing updated`. See [timings](TIMINGS.md).
 
 ### 6. `RESET_FLASH`
 Reset Flash memory to Read mode (sends `0xF0` command).

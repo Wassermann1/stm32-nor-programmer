@@ -8,7 +8,6 @@ import (
 
 	"fyne.io/fyne/v2/data/binding"
 	"fyne.io/fyne/v2/widget"
-	"go.bug.st/serial"
 )
 
 var LogBuffer = binding.NewString()
@@ -40,7 +39,7 @@ func initLogger() {
 
 var (
 	Ports          = binding.NewStringList()
-	Port           serial.Port
+	Port           io.ReadWriteCloser
 	SelectedPortID = binding.NewString()
 	TableData      = binding.NewBytes()
 )

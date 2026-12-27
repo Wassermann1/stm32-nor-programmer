@@ -93,7 +93,7 @@ func ReadDumpBinary(w fyne.Window) {
 					return
 				}
 
-				slog.Info("Binary dump complete!", "bytes", len(result.data))
+				slog.Info("Binary dump complete!", "bytes", len(result.data), "allFF", firstNonFF(result.data) == -1)
 				dialog.ShowInformation("Read finished", fmt.Sprintf("✅ Binary dump complete!\nRead %d bytes", len(result.data)), w)
 			}
 		})
@@ -101,79 +101,82 @@ func ReadDumpBinary(w fyne.Window) {
 }
 
 func doReadDumpBinary(capacity int, progChan chan<- progressUpdate) ([]byte, error) {
+	if progChan == nil {
+		return readDumpWithProgress(capacity, nil)
+	}
+	return readDumpWithProgress(capacity, func(update progressUpdate) {
+		select {
+		case progChan <- update:
+		default:
+		}
+	})
+}
+
+func readProgress(read, capacity int, elapsed time.Duration) progressUpdate {
+	var speed float64
+	if elapsed > 0 {
+		speed = float64(read) / elapsed.Seconds() / 1024
+	}
+	return progressUpdate{
+		progress: float64(read) / float64(capacity),
+		status:   fmt.Sprintf("📥 %.1f KB/s • %d / %d bytes", speed, read, capacity),
+	}
+}
+
+func readDumpWithProgress(capacity int, report func(progressUpdate)) ([]byte, error) {
 	if Port == nil {
 		return nil, fmt.Errorf("port not open")
 	}
 
 	slog.Info("Starting dump", "expected capacity", capacity)
-	reader := bufio.NewReader(Port)
-	dump := make([]byte, 0, capacity)
-	cmd := fmt.Sprintf("READ_FULL %d\r\n", capacity)
-	if _, err := Port.Write([]byte(cmd)); err != nil {
-		return nil, fmt.Errorf("send command: %w", err)
+	if capacity <= 0 || capacity%2 != 0 || capacity > 64<<20 {
+		return nil, fmt.Errorf("invalid 16-bit dump length: %d", capacity)
 	}
-
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			if err == io.EOF {
-				return nil, fmt.Errorf("connection closed while waiting for start marker")
-			}
-			time.Sleep(50 * time.Millisecond)
-			continue
+	checked, err := checkedCDC(Port)
+	if err != nil {
+		return nil, err
+	}
+	dump := make([]byte, capacity)
+	var reader *bufio.Reader
+	if !checked {
+		reader = bufio.NewReaderSize(idleReader{Port, 5 * time.Second}, 32768)
+		if err := writeAll(Port, []byte(fmt.Sprintf("READ_FULL %d\r\n", capacity))); err != nil {
+			return nil, err
 		}
-		if strings.Contains(line, "START_DUMP") {
-			break
-		}
-		if strings.Contains(line, "END_DUMP") {
-			Port.ResetInputBuffer()
-			Port.ResetOutputBuffer()
-			slog.Warn("Empty flash detected")
-			return []byte{}, nil
+		if err := expectLine(reader, "START_DUMP"); err != nil {
+			return nil, err
 		}
 	}
-
-	buf := make([]byte, 4096)
 	read := 0
 	startTime := time.Now()
 	lastReport := startTime
 
 	for read < capacity {
-		toRead := capacity - read
-		if toRead > len(buf) {
-			toRead = len(buf)
+		end := min(read+readBlockSize, capacity)
+		if checked {
+			err = readChecked(Port, read, dump[read:end])
+		} else {
+			_, err = io.ReadFull(reader, dump[read:end])
 		}
-
-		n, err := reader.Read(buf[:toRead])
-		if err != nil && err != io.EOF {
-			return nil, fmt.Errorf("read error at byte %d: %w", read, err)
+		if err != nil {
+			return nil, fmt.Errorf("read at byte %d: %w", read, err)
 		}
-		if n == 0 {
-			break
-		}
-
-		dump = append(dump, buf[:n]...)
-		read += n
+		read = end
 		now := time.Now()
-		if now.Sub(lastReport) >= 500*time.Millisecond {
-			elapsed := now.Sub(startTime).Seconds()
-			speed := float64(read) / elapsed / 1024 // KB/s
-			progress := float64(read) / float64(capacity)
-			status := fmt.Sprintf("📥 %.1f KB/s • %d / %d bytes", speed, read, capacity)
-
-			select {
-			case progChan <- progressUpdate{progress: progress, status: status}:
-			default:
-			}
+		if report != nil && read < capacity && now.Sub(lastReport) >= 500*time.Millisecond {
+			report(readProgress(read, capacity, now.Sub(startTime)))
 			lastReport = now
 		}
 	}
 
-	if read != capacity {
-		return nil, fmt.Errorf("read %d bytes but expected %d bytes", read, capacity)
+	if !checked {
+		if err := expectLine(reader, "END_DUMP"); err != nil {
+			return nil, fmt.Errorf("dump end after %d bytes: %w", read, err)
+		}
 	}
-	progChan <- progressUpdate{progress: 1.0, status: "✅ Verifying..."}
+	if report != nil {
+		report(readProgress(read, capacity, time.Since(startTime)))
+	}
 	return dump, nil
 }
 
