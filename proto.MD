@@ -144,7 +144,7 @@ CHIP_ERASE\r\n
 | `ChipErase ERROR\r\n` | Erase failed (generic) |
 | `ChipErase ERROR - timeout\r\n` | Erase operation timed out |
 
-> ⏱️ **Note**: Erase may take several seconds to minutes. Host should implement a long timeout (≥300 s).
+The host waits 5 seconds for the initial reply and up to 20 minutes plus 5 seconds for completion. Never retry an interrupted erase automatically.
 
 ---
 
@@ -195,6 +195,6 @@ OK\r\n
 ```
 [Host] → CHIP_ERASE\r\n
 [Device] → Starting chip erase\r\n
-... (wait up to 300s) ...
+... (wait up to 1205s) ...
 [Device] → ChipErase SUCCESS\r\n
 ```

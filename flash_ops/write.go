@@ -28,6 +28,12 @@ func (d *Device) Write(data []byte, flash *entity.Flash, report func(Progress)) 
 	if err != nil {
 		return err
 	}
+	if regs := flash.WriteTimings; regs != nil {
+		if err := d.applyTimings(*regs); err != nil {
+			return fmt.Errorf("write timings: %w", err)
+		}
+		slog.Info("Programming timings applied", "flash", flash.Name, "timings", *regs)
+	}
 
 	lastReport, lastWritten := time.Now(), 0
 	for addr := 0; addr < len(data); addr += BlockSize {
@@ -53,6 +59,13 @@ func (d *Device) Write(data []byte, flash *entity.Flash, report func(Progress)) 
 	}
 	if err := serial.ExpectLine(bufio.NewReader(serial.NewIdleReader(d.port, 3*time.Second)), "OK"); err != nil {
 		return err
+	}
+	// Only send CONFIG at a known command boundary. On interruption the
+	// conservative profile remains active until the next identification.
+	if flash.WriteTimings != nil {
+		if _, err := d.Configure(flash); err != nil {
+			return fmt.Errorf("write completed, restoring read timings: %w", err)
+		}
 	}
 	slog.Info("Write done")
 	return nil

@@ -1,9 +1,8 @@
 package flashops
 
 import (
-	"bufio"
+	"bytes"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -30,30 +29,38 @@ func (d *Device) Erase() error {
 		return fmt.Errorf("send command: %w", err)
 	}
 
-	reader := bufio.NewReader(d.port)
-	deadline := time.Now().Add(300 * time.Second)
-
+	// The port polls every 100 ms. Keep partial lines across empty reads.
+	deadline := time.Now().Add(5 * time.Second)
+	var pending bytes.Buffer
+	var buf [256]byte
+	started := false
 	for time.Now().Before(deadline) {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			if strings.Contains(err.Error(), "no data") ||
-				strings.Contains(err.Error(), "timeout") ||
-				err == io.EOF {
-				time.Sleep(100 * time.Millisecond)
+		n, err := d.port.Read(buf[:])
+		pending.Write(buf[:n])
+		for bytes.IndexByte(pending.Bytes(), '\n') >= 0 {
+			raw, _ := pending.ReadString('\n')
+			line := strings.TrimSpace(raw)
+			switch line {
+			case "":
 				continue
+			case "Starting chip erase":
+				if !started {
+					// Allow the firmware's 20 minute timeout plus USB latency.
+					deadline = time.Now().Add(20*time.Minute + 5*time.Second)
+					started = true
+				}
+			case "ChipErase SUCCESS":
+				return nil
+			default:
+				return fmt.Errorf("chip erase: %s", line)
 			}
-			return fmt.Errorf("read error: %w", err)
 		}
-
-		line = strings.TrimSpace(line)
-
-		if line == "ChipErase SUCCESS" {
-			return nil
+		if err != nil {
+			return fmt.Errorf("erase interrupted, chip state unknown: %w", err)
 		}
-		if strings.Contains(line, "ERROR") {
-			return fmt.Errorf("chip erase failed: device returned ERROR")
+		if pending.Len() > len(buf) {
+			return fmt.Errorf("invalid erase response")
 		}
 	}
-
-	return fmt.Errorf("timeout after 300 seconds")
+	return fmt.Errorf("erase response timeout, chip state unknown")
 }

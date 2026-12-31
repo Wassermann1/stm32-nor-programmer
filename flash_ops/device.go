@@ -50,6 +50,13 @@ func (d *Device) Configure(flash *entity.Flash) (string, error) {
 	}
 	info := fmt.Sprintf("[timing] %s → %s\n", flash.Name, summary)
 
+	if err := d.applyTimings(regs); err != nil {
+		return "", err
+	}
+	return info, nil
+}
+
+func (d *Device) applyTimings(regs entity.TimingRegs) error {
 	cmd := fmt.Sprintf("CONFIG %d %d %d %d\r\n",
 		regs.AddressSetupTime,
 		regs.AddressHoldTime,
@@ -57,10 +64,10 @@ func (d *Device) Configure(flash *entity.Flash) (string, error) {
 		regs.BusTurnAroundDuration,
 	)
 	if err := serial.WriteAll(d.port, []byte(cmd)); err != nil {
-		return "", fmt.Errorf("send config: %w", err)
+		return fmt.Errorf("send config: %w", err)
 	}
 	if err := serial.ExpectLine(bufio.NewReader(serial.NewIdleReader(d.port, 3*time.Second)), "FSMC timing updated"); err != nil {
-		return "", fmt.Errorf("CONFIG not confirmed: %w", err)
+		return fmt.Errorf("CONFIG not confirmed: %w", err)
 	}
-	return info, nil
+	return nil
 }

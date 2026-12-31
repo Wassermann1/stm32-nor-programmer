@@ -25,6 +25,7 @@ type Flash struct {
 	DeviceID3      string //For spansion memory
 	Capacity       int    //NOR memory size bytes
 	Specs          TimingSpec
+	WriteTimings   *TimingRegs // Optional override during programming, including word verification.
 }
 
 const (
@@ -88,6 +89,10 @@ var FlashSpecs = map[string]Flash{
 		Name: "Toshiba TV00570002CDGB", ManufacturerID: "98",
 		DeviceID: "0003",
 		Capacity: 16 * MB,
+		WriteTimings: &TimingRegs{
+			AddressSetupTime: 15, AddressHoldTime: 15,
+			DataSetupTime: 80, BusTurnAroundDuration: 15,
+		},
 		Specs: TimingSpec{
 			TRC: 70, TACC: 70, TOE: 25, TDF: 25, TWC: 70,
 			TAH: 30, TWP: 30, TWPH: 20, TDS: 30, TCEPH: 20,

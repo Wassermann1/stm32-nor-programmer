@@ -32,6 +32,7 @@ func (view *window) chipErase(w fyne.Window) {
 	device := flashops.New(view.port)
 	go func() {
 		err := device.Erase()
+		eraseFailed := err != nil
 		if err == nil {
 			fyne.Do(func() {
 				label.SetText("Checking the entire chip for 0xFF...")
@@ -49,6 +50,11 @@ func (view *window) chipErase(w fyne.Window) {
 			progress.Dismiss()
 			if err != nil {
 				slog.Error("ERROR erasing chip", "err", err)
+				if eraseFailed {
+					view.closeDevice(w)
+					view.getPorts()
+					err = fmt.Errorf("%w\nReconnect and read the chip before retrying.", err)
+				}
 				dialog.ShowError(err, w)
 			} else {
 				info := "✅ Chip erased and verified!"
